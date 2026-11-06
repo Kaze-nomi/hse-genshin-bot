@@ -91,7 +91,7 @@ async function calendar(ctx: Context, internal: boolean, month = monthKey(ctx), 
   const rows = await ctx.db.all<ItemRow>(`SELECT * FROM items WHERE start_at>=? AND start_at<?${filter} ORDER BY start_at,id LIMIT ? OFFSET ?`, [start, end, PAGE_SIZE + 1, offset]);
   const shown = rows.slice(0, PAGE_SIZE);
   const heading = new Intl.DateTimeFormat('ru-RU', { timeZone: timezone(ctx), month: 'long', year: 'numeric' }).format(new Date(start));
-  const keyboard: Keyboard = shown.map(item => [cb(`${item.kind === 'post' ? '📝' : item.visibility === 'private' || !item.published ? '🔒' : '🎉'} ${short(item.title, 38)} · ${time(ctx, item.start_at)}`, `item:${item.id}`)]);
+  const keyboard: Keyboard = shown.map(item => [cb(`${short(item.title, 38)} · ${time(ctx, item.start_at)}`, `item:${item.id}`)]);
   const pagination: Button[] = [];
   if (offset > 0) pagination.push(cb('← Страница', `cal:${mode}:${month}:${Math.max(0, offset - PAGE_SIZE)}`));
   if (rows.length > PAGE_SIZE) pagination.push(cb('Страница →', `cal:${mode}:${month}:${offset + PAGE_SIZE}`));
@@ -128,16 +128,15 @@ async function showItem(ctx: Context, id: string): Promise<void> {
   if (!item || (!org && !(item.kind === 'event' && item.published && item.visibility === 'public'))) {
     await say(ctx, 'Карточка недоступна.', [mainButton()]); return;
   }
-  const lines = [`${item.kind === 'event' ? '🎉' : '📝'} ${item.title}`, `${item.kind === 'event' ? 'Когда' : 'Публикация'}: ${time(ctx, item.start_at)}`, `Статус: ${STATUSES[item.status]}`];
+  const lines = [item.title, `${item.kind === 'event' ? 'Когда' : 'Публикация'}: ${time(ctx, item.start_at)}`, `Статус: ${STATUSES[item.status]}`];
   if (item.location) lines.push(`Где: ${item.location}`);
   if (item.registration_deadline !== null) lines.push(`Регистрация до: ${time(ctx, item.registration_deadline)}`);
   if (item.post_url) lines.push(`Пост: ${item.post_url}`);
   const keyboard: Keyboard = [];
   if (org) {
     const assignees = await getItemAssignees(ctx.db, id);
-    lines.push(`Видимость: ${item.visibility === 'public' ? 'публичное' : 'для оргов'}; ${item.published ? 'опубликовано в расписании' : 'скрыто из публичного расписания'}`, `Ответственные: ${assignees.length ? assignees.map(u => u.username ? `@${u.username}` : u.display_name).join(', ') : 'не назначены'}`);
+    lines.push(`Видимость: ${item.visibility === 'public' ? 'публичное' : 'для оргов'}`, `Ответственные: ${assignees.length ? assignees.map(u => u.username ? `@${u.username}` : u.display_name).join(', ') : 'не назначены'}`);
     keyboard.push([cb('✏️ Изменить', `edit:${id}`), cb('📋 Задания', `tasks:${id}:0`)]);
-    if (item.kind === 'event') keyboard.push([cb(item.published ? 'Скрыть из расписания' : 'Опубликовать в расписании', `publish:${id}:${item.published ? 0 : 1}`)]);
     keyboard.push([cb(item.kind === 'event' ? '🔔 Настроить регистрацию' : '🔗 Ссылка на пост', `ie:${id}:alert`)]);
   }
   if (item.post_url) keyboard.push([{ text: 'Открыть основной пост', url: item.post_url }]);
@@ -246,14 +245,14 @@ async function prompt(ctx: Context, flow: string, step: string, data: FormData):
     text = 'Дедлайн задания: ДД.ММ.ГГГГ ЧЧ:ММ, по Москве.\nМожно оставить без собственного дедлайна: тогда напоминания привязаны к дате мероприятия или публикации поста.';
     keyboard.push([formButton(data, 'По дате мероприятия / поста', 'skip')]);
   }
-  if (step === 'visibility') { text = 'Кому доступно мероприятие? Даже публичная карточка появится у участников только после кнопки «Опубликовать в расписании».'; keyboard.push([formButton(data, 'Всем', 'public'), formButton(data, 'Только оргам', 'private')]); }
+  if (step === 'visibility') { text = 'Кому доступно мероприятие? «Всем» — карточка сразу доступна участникам и появляется в расписании, если задана дата. «Только оргам» — скрыта от участников.'; keyboard.push([formButton(data, 'Всем', 'public'), formButton(data, 'Только оргам', 'private')]); }
   if (step === 'assignees') {
     text = 'Отправьте @ники ответственных через пробел или запятую. Назначать можно организаторов, которые уже запустили бота.\nМожно написать «я» вместе с другими @никами.';
     keyboard.push([formButton(data, 'Назначить себя', 'self'), formButton(data, 'Пока без ответственных', 'skip')]);
   }
   if (step === 'location') { text = 'Где состоится мероприятие? Адрес, аудитория или онлайн-ссылка (до 500 символов).'; keyboard.push([formButton(data, 'Пока без локации', 'skip')]); }
   if (step === 'post_url') text = data.kind === 'event' ? 'Перешлите публикацию из основного канала или отправьте ссылку на неё: https://t.me/канал/123.\nСледующим шагом укажем окончание регистрации.' : 'Перешлите опубликованный пост из канала или отправьте ссылку: https://t.me/канал/123.';
-  if (step === 'registration_deadline') text = 'Когда заканчивается регистрация? ДД.ММ.ГГГГ ЧЧ:ММ, по Москве.\nУчастникам и публичным группам придут напоминания за 72 и 24 часа. Алерт работает только у опубликованного публичного мероприятия.';
+  if (step === 'registration_deadline') text = 'Когда заканчивается регистрация? ДД.ММ.ГГГГ ЧЧ:ММ, по Москве.\nУчастникам и публичным группам придут напоминания за 72 и 24 часа. Алерт работает только у публичного мероприятия.';
   if (step === 'user') text = `${data.action === 'remove' ? 'У кого снять роль организатора' : 'Кого сделать организатором'}? Отправьте @ник или Telegram ID. Человек сначала должен запустить бота.`;
   if (step === 'content') text = 'Отправьте предложение одним сообщением: текст, фото, видео, документ, голосовое или стикер. Оно попадёт в тему предложений у оргов, вместе с вашим именем.\nДля альбома отправьте одно фото с описанием или отдельные сообщения через новые предложения.';
   if (!ctx.privateChat && !['status', 'visibility'].includes(step)) text += '\n\nОтветьте на это сообщение в этой же теме. Отмена — /cancel.';
@@ -352,7 +351,7 @@ async function finishItem(ctx: Context, flow: string, data: FormData): Promise<v
   if (flow === 'create_item') {
     id ??= crypto.randomUUID();
     await ctx.db.batch([
-      { sql: 'INSERT OR IGNORE INTO items(id,kind,title,start_at,visibility,status,location,published,created_by,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,0,?,1,?,?)', params: [id, data.kind!, v.title as string, (v.start_at as number | null) ?? null, data.kind === 'post' ? 'private' : v.visibility as string, v.status as string, (v.location as string | null) ?? null, ctx.user.id, ctx.now, ctx.now] },
+      { sql: 'INSERT OR IGNORE INTO items(id,kind,title,start_at,visibility,status,location,published,created_by,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?)', params: [id, data.kind!, v.title as string, (v.start_at as number | null) ?? null, data.kind === 'post' ? 'private' : v.visibility as string, v.status as string, (v.location as string | null) ?? null, data.kind === 'event' && v.visibility === 'public' ? 1 : 0, ctx.user.id, ctx.now, ctx.now] },
       ...assignmentInsert('item', id!, ids, true)
     ]);
   } else {
@@ -375,11 +374,11 @@ async function finishItem(ctx: Context, flow: string, data: FormData): Promise<v
       await ctx.db.run('UPDATE items SET start_at=?,revision=revision+1,updated_at=? WHERE id=?', [v.start_at as number | null, ctx.now, id!]);
     }
     else if (field === 'title') await ctx.db.run('UPDATE items SET title=?,revision=revision+1,updated_at=? WHERE id=?', [v.title as string, ctx.now, id!]);
-    else if (field === 'visibility') await ctx.db.run('UPDATE items SET visibility=?,published=0,revision=revision+1,updated_at=? WHERE id=?', [v.visibility as string, ctx.now, id!]);
+    else if (field === 'visibility') await ctx.db.run('UPDATE items SET visibility=?,published=?,revision=revision+1,updated_at=? WHERE id=? AND (visibility<>? OR published<>?)', [v.visibility as string, v.visibility === 'public' ? 1 : 0, ctx.now, id!, v.visibility as string, v.visibility === 'public' ? 1 : 0]);
     else if (field === 'location') await ctx.db.run('UPDATE items SET location=?,revision=revision+1,updated_at=? WHERE id=?', [v.location as string | null, ctx.now, id!]);
   }
   await clearSession(ctx.db, ctx.user.id);
-  await say(ctx, flow === 'create_item' ? 'Карточка создана и пока видна только оргам. Назначенные ответственные будут получать организационные напоминания.' : 'Изменения сохранены.');
+  await say(ctx, flow === 'create_item' ? `Карточка создана${data.kind === 'event' && v.visibility === 'public' ? ' и доступна участникам' : ' и видна только оргам'}. Назначенные ответственные будут получать организационные напоминания.` : 'Изменения сохранены.');
   await showItem(ctx, id!);
 }
 
@@ -560,11 +559,8 @@ async function handleCallback(ctx: Context, data: string): Promise<void> {
   else if (command === 'ie') await beginEditItem(ctx, a, b);
   else if (command === 'publish') {
     const item = await itemForOrg(ctx, a); if (!item || item.kind !== 'event') return;
-    if (b !== '0' && b !== '1') { await showItem(ctx, a); return; }
-    const target = Number(b);
-    if (target && (item.visibility !== 'public' || item.start_at === null)) { await say(ctx, 'Для публикации нужны публичная видимость и дата мероприятия. Задайте их через «Изменить».'); return; }
-    await ctx.db.run('UPDATE items SET published=?,revision=revision+1,updated_at=? WHERE id=? AND published<>?', [target, ctx.now, a, target]);
-    await say(ctx, target ? 'Мероприятие опубликовано в расписании. Если настроены пост и дедлайн регистрации, включатся публичные напоминания.' : 'Мероприятие скрыто из публичного расписания. Регистрационные напоминания выключены.'); await showItem(ctx, a);
+    await say(ctx, 'Эта кнопка устарела. Теперь достаточно изменить видимость: «Всем» публикует мероприятие, «Только оргам» скрывает.');
+    await editItemMenu(ctx, a);
   } else if (command === 'noalert') {
     const item = await itemForOrg(ctx, a); if (!item) return;
     await ctx.db.run('UPDATE items SET registration_deadline=NULL,revision=revision+1,updated_at=? WHERE id=?', [ctx.now, a]);

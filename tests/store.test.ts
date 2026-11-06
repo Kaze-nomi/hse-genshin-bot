@@ -13,6 +13,30 @@ import { createTestDatabase } from './helpers/database.js';
 
 const NOW = Date.UTC(2026, 9, 23, 12);
 
+test('visibility-publication migration preserves published access and keeps old hidden cards private', t => {
+  const sqlite = new DatabaseSync(':memory:'); t.after(() => sqlite.close());
+  sqlite.exec(readFileSync(fileURLToPath(new URL('../migrations/0001_initial.sql', import.meta.url).href), 'utf8'));
+  sqlite.prepare("INSERT INTO users(id,display_name,created_at,updated_at) VALUES(1,'Орг',?,?)").run(NOW, NOW);
+  const insert = sqlite.prepare(`INSERT INTO items(id,kind,title,start_at,visibility,published,created_by,created_at,updated_at)
+    VALUES(?,?,?,? ,?,?,1,?,?)`);
+  for (const [id, kind, visibility, published] of [
+    ['public', 'event', 'public', 1], ['draft', 'event', 'public', 0],
+    ['internal', 'event', 'private', 0], ['legacy-hidden', 'event', 'private', 1],
+    ['post', 'post', 'private', 0],
+  ] as const) insert.run(id, kind, `Название ${id} ✨`, NOW, visibility, published, NOW, NOW);
+  sqlite.exec(readFileSync(fileURLToPath(new URL('../migrations/0004_publication_by_visibility.sql', import.meta.url).href), 'utf8'));
+  const rows = sqlite.prepare('SELECT id,visibility,published,revision,title,start_at,updated_at FROM items ORDER BY id').all();
+  assert.deepEqual(rows.map(row => [row.id, row.visibility, row.published, row.revision]), [
+    ['draft', 'private', 0, 2], ['internal', 'private', 0, 1], ['legacy-hidden', 'private', 0, 2],
+    ['post', 'private', 0, 1], ['public', 'public', 1, 1],
+  ]);
+  for (const row of rows) {
+    assert.equal(row.title, `Название ${row.id} ✨`);
+    assert.equal(row.start_at, NOW);
+    assert.equal(row.updated_at, NOW);
+  }
+});
+
 test('user identity refresh preserves permissions, subscription and blocked DM state', async t => {
   const { db, close } = createTestDatabase(); t.after(close);
   const first = await upsertUser(db, { id: 12, first_name: 'Тест', username: 'Alice' }, [12], NOW);

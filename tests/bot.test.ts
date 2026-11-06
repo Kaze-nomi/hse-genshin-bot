@@ -36,12 +36,12 @@ function harness(seed = '1') {
     await press(from, `f:${data.token}:${value}`, extra);
   }
   async function knownUsers() { for (const user of [ALICE, BOB, MEMBER]) await send(user, '/start'); await storage.db.run("UPDATE users SET role='org' WHERE id=?", [BOB.id]); }
-  async function event(title = 'Вечер Геншина') {
+  async function event(title = 'Вечер Геншина', visibility: 'public' | 'private' = 'public') {
     await send(ALICE, '➕ Мероприятие');
     await send(ALICE, title);
     await choice(ALICE, 'ready');
     await send(ALICE, '10.11.2026 19:00');
-    await choice(ALICE, 'public');
+    await choice(ALICE, visibility);
     await send(ALICE, '@alice @bobob');
     await send(ALICE, 'Покровка, 42');
     const item = await storage.db.get<ItemRow>('SELECT * FROM items WHERE title=?', [title]);
@@ -55,7 +55,7 @@ test('participant cannot read internal cards, task IDs or mutate with old organi
   const h = harness();
   try {
     await h.knownUsers();
-    const item = await h.event('Секретная встреча');
+    const item = await h.event('Секретная встреча', 'private');
     const memberStart = h.sent.length;
     await h.press(MEMBER, `item:${item.id}`);
     await h.press(MEMBER, `edit:${item.id}`);
@@ -72,7 +72,7 @@ test('participant cannot read internal cards, task IDs or mutate with old organi
   } finally { h.close(); }
 });
 
-test('event wizard survives calls, keeps drafts hidden, supports multiple assignees and forwarded registration post', async () => {
+test('event wizard survives calls, publishes by visibility and supports multiple assignees and forwarded registration post', async () => {
   const h = harness();
   try {
     await h.knownUsers();
@@ -91,7 +91,7 @@ test('event wizard survives calls, keeps drafts hidden, supports multiple assign
     await h.send(ALICE, 'Покровка');
     const item = await h.db.get<ItemRow>("SELECT * FROM items WHERE title='Встреча ВШГ'");
     assert.ok(item);
-    assert.equal(item.published, 0);
+    assert.equal(item.published, 1);
     assert.equal(await getSession(h.db, ALICE.id, NOW), null);
     assert.equal((await h.db.all('SELECT * FROM item_assignees WHERE item_id=?', [item.id])).length, 2);
     await h.press(ALICE, `ie:${item.id}:alert`);
@@ -103,17 +103,68 @@ test('event wizard survives calls, keeps drafts hidden, supports multiple assign
     const updated = await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]);
     assert.equal(updated?.post_url, 'https://t.me/hsegenshin/77');
     assert.equal(updated?.registration_deadline, parseDateTime('09.11.2026 20:00'));
-    assert.equal(updated?.published, 0);
+    assert.equal(updated?.published, 1);
 
     await h.press(ALICE, `publish:${item.id}:1`);
     await h.press(ALICE, `publish:${item.id}:1`);
-    assert.equal((await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))?.revision, updated!.revision + 1, 'repeated callback does not toggle publication or revision');
+    assert.equal((await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))?.revision, updated!.revision, 'legacy publication callbacks cannot mutate the card');
     const first = h.sent.length;
     await h.press(MEMBER, `item:${item.id}`);
     const publicCard = h.sent.slice(first).map(m => m.text).join('\n');
     assert.match(publicCard, /Встреча ВШГ/);
     assert.ok(!publicCard.includes('@alice') && !publicCard.includes('Ответственные'));
     for (const message of h.sent) for (const row of message.extra.reply_markup?.inline_keyboard ?? []) for (const button of row) if (button.callback_data) assert.ok(Buffer.byteLength(button.callback_data) <= 64, button.callback_data);
+  } finally { h.close(); }
+});
+
+test('visibility alone controls public calendar and card access without generated title emoji or publication buttons', async () => {
+  const h = harness();
+  try {
+    await h.knownUsers();
+    const title = 'Квиз ВШГ ✨';
+    const item = await h.event(title);
+    assert.equal(item.visibility, 'public');
+    assert.equal(item.published, 1);
+    assert.equal(h.sent.at(-1)!.text.split('\n')[0], title, 'the card preserves the entered title');
+    const controls = h.sent.at(-1)!.extra.reply_markup.inline_keyboard.flat();
+    assert.ok(controls.every((button: any) => !button.callback_data?.startsWith('publish:')));
+
+    await h.press(MEMBER, 'cal:p:2026-11:0');
+    const calendarButton = h.sent.at(-1)!.extra.reply_markup.inline_keyboard.flat().find((button: any) => button.callback_data === `item:${item.id}`);
+    assert.ok(calendarButton);
+    assert.equal(calendarButton.text, `${title} · 10.11.2026 19:00`);
+    await h.press(MEMBER, `item:${item.id}`);
+    assert.equal(h.sent.at(-1)!.text.split('\n')[0], title);
+
+    await h.press(ALICE, `ie:${item.id}:visibility`);
+    await h.choice(ALICE, 'private');
+    const hidden = (await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))!;
+    assert.equal(hidden.visibility, 'private');
+    assert.equal(hidden.published, 0);
+    const denied = h.sent.length;
+    await h.press(MEMBER, `item:${item.id}`);
+    assert.ok(h.sent.slice(denied).every(message => !message.text.includes(title)));
+    await h.press(MEMBER, 'cal:p:2026-11:0');
+    assert.ok(h.sent.at(-1)!.extra.reply_markup.inline_keyboard.flat().every((button: any) => button.callback_data !== `item:${item.id}`));
+
+    await h.press(ALICE, `publish:${item.id}:1`);
+    const afterLegacyPublish = (await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))!;
+    assert.equal(afterLegacyPublish.visibility, 'private');
+    assert.equal(afterLegacyPublish.published, 0);
+    assert.equal(afterLegacyPublish.revision, hidden.revision);
+
+    await h.press(ALICE, `ie:${item.id}:visibility`);
+    await h.choice(ALICE, 'public');
+    const visible = (await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))!;
+    assert.equal(visible.visibility, 'public');
+    assert.equal(visible.published, 1);
+    await h.press(ALICE, `publish:${item.id}:0`);
+    assert.equal((await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))?.published, 1, 'legacy hide callback cannot create a second visibility state');
+    await h.press(MEMBER, 'cal:p:2026-11:0');
+    assert.ok(h.sent.at(-1)!.extra.reply_markup.inline_keyboard.flat().some((button: any) => button.callback_data === `item:${item.id}`));
+    await h.press(MEMBER, `item:${item.id}`);
+    assert.equal(h.sent.at(-1)!.text.split('\n')[0], title);
+    assert.equal((await h.db.get<ItemRow>('SELECT * FROM items WHERE id=?', [item.id]))?.title, title);
   } finally { h.close(); }
 });
 
@@ -365,7 +416,7 @@ test('private forms and internal cards stay isolated from public group commands,
     const external = { chat: { id: -100777, type: 'supergroup' as const }, message_thread_id: 99 };
     await h.send(ALICE, '/orgchat', internal);
     await h.db.run('INSERT INTO groups(chat_id,title,enabled,org_only,updated_at) VALUES(?,?,1,1,?)', [external.chat.id, 'Старая беседа оргов', NOW]);
-    const secret = await h.event('Внутренний секрет');
+    const secret = await h.event('Внутренний секрет', 'private');
     await h.send(ALICE, '➕ Мероприятие');
     const privateForm = await getSession(h.db, ALICE.id, NOW);
     await h.send(ALICE, 'Не название мероприятия', internal);
