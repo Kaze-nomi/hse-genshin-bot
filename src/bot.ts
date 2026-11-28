@@ -652,7 +652,7 @@ export async function handleUpdate(update: TelegramUpdate, env: Env, db: Databas
     if (env.MARKOV_CHAT_ID !== String(message.chat.id)) return;
     const prompt = parseMarkovAddress(input, env.BOT_USERNAME);
     if (prompt === null) return;
-    await telegram.sendMessage(ctx.chatId, generateMarkovReply(prompt) ?? 'Мой словарь пока пуст.', {
+    await telegram.sendMessage(ctx.chatId, generateMarkovReply(prompt, input) ?? '🤐', {
       ...topicExtra(ctx),
       reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true },
     });

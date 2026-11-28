@@ -89,7 +89,7 @@ test('Markov addresses reply to the source message only in the configured group'
     for (const text of ['кАкОмА, как дела?', '@hsg_org_bot привет!']) {
       const original = await h.send(MEMBER, text, topic);
       const reply = h.sent.at(-1)!;
-      assert.ok(reply.text.trim());
+      assert.equal(reply.text, '🤐', 'without a loaded model the reply cannot repeat prompt words');
       assert.equal(reply.chatId, topic.chat.id);
       assert.equal(reply.extra.message_thread_id, topic.message_thread_id);
       assert.equal(reply.extra.reply_parameters.message_id, original.message_id);

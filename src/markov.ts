@@ -4,11 +4,16 @@ const MAX_TEXT_LENGTH = 4096;
 export const MODEL_MAGIC = 0x324b524d; // "MRK2", little-endian
 export const HEADER_SIZE = 20;
 
-export function tokenize(text: string): string[] {
-  const words = text.normalize('NFC').toLowerCase()
-    .replace(/https?:\/\/\S+|www\.\S+|@[\p{L}\p{N}_]+/giu, ' ')
-    .match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? [];
+function normalizedWords(text: string, skipLinksAndMentions = false): string[] {
+  const normalized = text.normalize('NFC').toLowerCase();
+  const content = skipLinksAndMentions
+    ? normalized.replace(/https?:\/\/\S+|www\.\S+|@[\p{L}\p{N}_]+/giu, ' ') : normalized;
+  const words = content.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? [];
   return words.filter(word => word.length <= MAX_TEXT_LENGTH);
+}
+
+export function tokenize(text: string): string[] {
+  return normalizedWords(text, true);
 }
 
 export function parseMarkovAddress(text: string, username?: string): string | null {
@@ -93,55 +98,106 @@ export class MarkovModel {
     return index < this.contextCount && this.uint(at) === last && this.uint(at + 4) === previous ? index : -1;
   }
 
-  private nextWord(context: number, random: () => number): number {
+  private contextEndingWith(word: number, random: () => number): number {
+    const start = this.lowerContext(word, 0);
+    const end = this.lowerContext(word + 1, 0);
+    return start + Math.floor(random() * (end - start));
+  }
+
+  private nextWord(context: number, blocked: Set<number>, allowEnd: boolean, random: () => number): number {
     const row = this.contexts + context * 12;
-    let low = this.uint(row + 8);
+    const start = this.uint(row + 8);
     const end = context + 1 < this.contextCount ? this.uint(row + 20) : this.edgeCount;
-    let high = end - 1;
+    let low = start, high = end - 1;
     const ticket = Math.floor(random() * this.uint(this.edges + high * 8 + 4));
     while (low < high) {
       const mid = Math.floor((low + high) / 2);
       if (ticket < this.uint(this.edges + mid * 8 + 4)) high = mid;
       else low = mid + 1;
     }
-    return this.uint(this.edges + low * 8);
+    const chosen = this.uint(this.edges + low * 8);
+    const allowed = (id: number) => id === 0 ? allowEnd : !blocked.has(id);
+    if (allowed(chosen)) return chosen;
+
+    // When the ordinary binary-search draw hits an excluded edge, draw again
+    // among the remaining counts. No rejected words advance the chain.
+    let total = 0, previous = 0;
+    for (let i = start; i < end; i++) {
+      const offset = this.edges + i * 8;
+      const cumulative = this.uint(offset + 4);
+      if (allowed(this.uint(offset))) total += cumulative - previous;
+      previous = cumulative;
+    }
+    if (!total) return 0;
+    let remaining = Math.floor(random() * total);
+    previous = 0;
+    for (let i = start; i < end; i++) {
+      const offset = this.edges + i * 8;
+      const id = this.uint(offset), cumulative = this.uint(offset + 4);
+      if (allowed(id)) {
+        remaining -= cumulative - previous;
+        if (remaining < 0) return id;
+      }
+      previous = cumulative;
+    }
+    return 0;
   }
 
-  generate(prompt: string, random = Math.random): string | null {
-    const ids = tokenize(prompt).slice(-64).map(word => this.wordId(word));
-    const output: string[] = [];
+  generate(prompt: string, random = Math.random, originalText = prompt): string | null {
+    const promptWords = tokenize(prompt);
+    const knownIds = new Map<string, number>();
+    for (const word of new Set([...normalizedWords(originalText), ...promptWords])) {
+      const id = this.wordId(word);
+      if (id) knownIds.set(word, id);
+    }
+    const blocked = new Set(knownIds.values());
+    const eligibleWords = this.wordCount - 1 - blocked.size;
+    if (!eligibleWords) return null;
+    const ids = promptWords.slice(-64).map(word => knownIds.get(word) ?? 0);
     let last = 0, context = 0;
     for (let i = ids.length - 1; i >= 1; i--) {
       if (!ids[i] || !ids[i - 1]) continue;
       const pair = this.context(ids[i], ids[i - 1]);
       if (pair < 0) continue;
-      const previousWord = this.word(ids[i - 1]), lastWord = this.word(ids[i]);
-      if (previousWord.length + lastWord.length + 1 > MAX_TEXT_LENGTH) continue;
       context = pair;
       last = ids[i];
-      output.push(previousWord, lastWord);
       break;
     }
-    if (!output.length) {
+    if (!last) {
       const known = ids.reverse().find(id => id !== 0);
       if (known) {
-        const start = this.lowerContext(known, 0);
-        const end = this.lowerContext(known + 1, 0);
-        context = start + Math.floor(random() * (end - start));
+        context = this.contextEndingWith(known, random);
         last = known;
-        output.push(this.word(known));
       }
     }
-    let length = output.join(' ').length;
-    while (context >= 0 && output.length < MAX_WORDS) {
-      const next = this.nextWord(context, random);
-      if (!next) break;
+    let next = this.nextWord(context, blocked, false, random);
+    if (!next && last) {
+      last = 0;
+      next = this.nextWord(0, blocked, false, random);
+    }
+    if (!next) {
+      // Every message start is excluded. Pick an independent allowed word
+      // by rank, skipping the input IDs without scanning the whole dictionary.
+      next = 1 + Math.floor(random() * eligibleWords);
+      for (const excluded of [...blocked].sort((a, b) => a - b)) {
+        if (excluded > next) break;
+        next++;
+      }
+      context = this.contextEndingWith(next, random);
+    } else {
+      context = this.context(next, last);
+    }
+
+    const output: string[] = [];
+    let length = 0;
+    while (next && context >= 0 && output.length < MAX_WORDS) {
       const word = this.word(next);
       length += word.length + (output.length ? 1 : 0);
       if (length > MAX_TEXT_LENGTH) break;
       output.push(word);
-      context = this.context(next, last);
       last = next;
+      next = this.nextWord(context, blocked, true, random);
+      if (next) context = this.context(next, last);
     }
     return output.length ? output.join(' ') : null;
   }
@@ -153,6 +209,6 @@ export function setMarkovModel(bytes: ArrayBuffer): void {
   deployedModel = bytes.byteLength ? new MarkovModel(bytes) : undefined;
 }
 
-export function generateMarkovReply(prompt: string): string | null {
-  return deployedModel?.generate(prompt) ?? null;
+export function generateMarkovReply(prompt: string, originalText = prompt): string | null {
+  return deployedModel?.generate(prompt, Math.random, originalText) ?? null;
 }
